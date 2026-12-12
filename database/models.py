@@ -25,6 +25,9 @@ class SearchSession:
     auto_browser: bool = True
     status: str = "PENDING"  # PENDING, RUNNING, COMPLETED, STOPPED, FAILED
     created_at: str = field(default_factory=lambda: datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"))
+    # Runtime-only options (not stored in the searches table).
+    search_mode: str = "smart"  # fast, smart, deep
+    natural_query: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -79,6 +82,9 @@ class Company:
     github_url: Optional[str] = None
     other_social_urls: Optional[str] = None
     enrichment_status: str = "PENDING"  # PENDING, ENRICHING, COMPLETED, FAILED, STOPPED, OFFLINE
+    # Job discovery result, separate from the execution status above (a COMPLETED run can find nothing).
+    discovery_outcome: Optional[str] = None  # SUCCESS, NO_MATCHING_JOBS, NO_VACANCIES, EXTRACTION_FAILED, ...
+    jobs_discovered: Optional[int] = None    # every vacancy found before profession/eligibility filters
     created_at: str = field(default_factory=lambda: datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"))
     updated_at: str = field(default_factory=lambda: datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"))
 
@@ -89,6 +95,29 @@ class Company:
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
+
+    def discovery_note(self) -> str:
+        """Plain-language result of the last career search; empty when it has not run."""
+        notes = {
+            "NO_MATCHING_JOBS": "vacancies were found on the career portal, but none matched this search",
+            "NO_VACANCIES": "the career portal states that there are no current openings",
+            "EXTRACTION_FAILED": "vacancies could not be read from this portal; zero is not confirmed",
+            "PORTAL_NOT_FOUND": "no career portal was found for this company",
+            "PORTAL_UNSUPPORTED": "the career portal could not be read automatically",
+            "ACCESS_RESTRICTED": "the career portal restricted automated access",
+            "AUTHENTICATION_REQUIRED": "the career portal requires a login",
+            "HUMAN_INTERVENTION_REQUIRED": "the career portal requires a human check (CAPTCHA)",
+            "BUDGET_EXHAUSTED": "the search budget ran out before the portal was fully explored",
+            "PARTIAL_SUCCESS": "the portal may hold more vacancies than were read",
+            "CANCELLED": "the search was cancelled",
+        }
+        if not self.discovery_outcome:
+            return ""
+        discovered = self.jobs_discovered or 0
+        counts = f"{self.job_count} matching of {discovered} vacancies discovered" if discovered else \
+            f"{self.job_count} matching jobs"
+        detail = notes.get(self.discovery_outcome)
+        return f"{counts} ({self.discovery_outcome})" + (f": {detail}" if detail else "")
 
 
 @dataclass
@@ -144,11 +173,60 @@ class Job:
     company_name: Optional[str] = None
     sources: List[JobSource] = field(default_factory=list)
     skills: List[str] = field(default_factory=list)
+    external_job_id: Optional[str] = None
+    job_fingerprint: Optional[str] = None
+    posted_at: Optional[str] = None
+    first_seen_at: Optional[str] = None
+    application_deadline: Optional[str] = None
+    salary_min: Optional[float] = None
+    salary_currency: Optional[str] = None
+    # Runtime-only: job_url is a page or application link shared with other vacancies,
+    # so it cannot identify this job on its own (identity = company + title + location).
+    url_shared: bool = False
+
+    def dedupe_key(self) -> str:
+        """In-memory identity: the URL alone only when it belongs to this vacancy."""
+        title = " ".join((self.title or "").split()).casefold()
+        if self.url_shared or not self.job_url:
+            return f"{self.job_url or ''}|{title}|{(self.location or '').strip().casefold()}"
+        return self.job_url
 
     def to_dict(self) -> Dict[str, Any]:
         d = asdict(self)
         d["sources"] = [s.to_dict() if isinstance(s, JobSource) else s for s in self.sources]
         return d
+
+
+def merge_job(jobs: Dict[str, "Job"], job: "Job") -> bool:
+    """Add ``job`` to ``jobs`` (keyed by ``dedupe_key``); True when it is a new vacancy.
+
+    A vacancy that shares its page with others is the same vacancy when the title matches
+    and one of the two records has no location yet (header read first, details later):
+    the record with more detail is kept instead of storing both.
+    """
+    def detail(item: "Job") -> int:
+        return sum(1 for name in ("location", "description", "requirements", "salary", "employment_type",
+                                  "experience") if getattr(item, name, None))
+
+    key = job.dedupe_key()
+    if key in jobs:
+        if detail(job) > detail(jobs[key]):
+            jobs[key] = job
+        return False
+    if job.url_shared or not job.job_url:
+        title = " ".join((job.title or "").split()).casefold()
+        for other_key, other in list(jobs.items()):
+            if (other.url_shared or not other.job_url) and (other.job_url or "") == (job.job_url or "") and \
+                    " ".join((other.title or "").split()).casefold() == title and \
+                    (not (other.location or "").strip() or not (job.location or "").strip()):
+                if detail(job) >= detail(other):
+                    # keep the position of the first sighting, replace its content
+                    rebuilt = {(key if k == other_key else k): (job if k == other_key else v) for k, v in jobs.items()}
+                    jobs.clear()
+                    jobs.update(rebuilt)
+                return False
+    jobs[key] = job
+    return True
 
 
 @dataclass

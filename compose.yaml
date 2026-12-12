@@ -1,0 +1,17 @@
+services:
+  notifications:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_PATH: /app/data/job_finder.db
+      NOTIFY_HOST: 0.0.0.0
+      # Set NOTIFY_PUBLIC_URL to the HTTPS reverse-proxy address in .env.
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - notification-data:/app/data
+      - notification-logs:/app/logs
+volumes:
+  notification-data:
+  notification-logs:

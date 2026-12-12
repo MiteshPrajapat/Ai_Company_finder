@@ -2,6 +2,8 @@
 Interactive results table widget with live sorting, filtering, status badges, empty states, and context menu.
 """
 
+from ui.table_utils import set_sort_value
+
 import webbrowser
 from typing import List, Optional, Dict
 from PyQt6.QtWidgets import (
@@ -10,7 +12,7 @@ from PyQt6.QtWidgets import (
     QTableWidgetItem, QHeaderView, QMenu, QFrame, QAbstractItemView,
     QSizePolicy
 )
-from PyQt6.QtCore import pyqtSignal, Qt
+from PyQt6.QtCore import pyqtSignal, Qt, QTimer
 from database.models import Company
 from ui.styles import get_status_badge_style
 
@@ -27,6 +29,10 @@ class ResultsWidget(QWidget):
         self.companies: Dict[int, Company] = {}
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self._init_ui()
+        self.refresh_timer = QTimer(self)
+        self.refresh_timer.setSingleShot(True)
+        self.refresh_timer.setInterval(150)
+        self.refresh_timer.timeout.connect(self._refresh_table)
 
     def _init_ui(self):
         main_layout = QVBoxLayout(self)
@@ -42,7 +48,7 @@ class ResultsWidget(QWidget):
 
         # Search box
         self.search_input = QLineEdit()
-        self.search_input.setPlaceholderText("🔎 Filter by company, address, domain...")
+        self.search_input.setPlaceholderText("Filter companies, address, domain…")
         self.search_input.setMinimumWidth(200)
         self.search_input.textChanged.connect(self._apply_filters)
         filter_layout.addWidget(self.search_input, 2)
@@ -77,7 +83,7 @@ class ResultsWidget(QWidget):
         filter_layout.addStretch(1)
 
         # Export Button
-        self.export_btn = QPushButton("📥 Export")
+        self.export_btn = QPushButton("Export")
         self.export_btn.setObjectName("btnAction")
         self.export_btn.clicked.connect(self.export_requested.emit)
         filter_layout.addWidget(self.export_btn)
@@ -127,7 +133,11 @@ class ResultsWidget(QWidget):
         self.table.setColumnWidth(9, 75)
         self.table.setColumnWidth(10, 115)
         self.table.setColumnWidth(11, 155)
-        self.table.verticalHeader().setDefaultSectionSize(36)
+        self.table.verticalHeader().setDefaultSectionSize(44)
+        # Secondary information remains available in the company details dialog.
+        for column in (2, 4, 6):
+            self.table.setColumnHidden(column, True)
+        self.table.setShowGrid(False)
 
         main_layout.addWidget(self.table, 1)
 
@@ -141,7 +151,7 @@ class ResultsWidget(QWidget):
         if not company.id:
             return
         self.companies[company.id] = company
-        self._refresh_table()
+        self.refresh_timer.start()
 
     def _refresh_table(self):
         filter_text = self.search_input.text().lower().strip()
@@ -227,24 +237,32 @@ class ResultsWidget(QWidget):
         lbl_web_status = QLabel(comp.website_status)
         lbl_web_status.setStyleSheet(get_status_badge_style(comp.website_status))
         lbl_web_status.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        set_sort_value(self.table, row, 7, comp.website_status)
         self.table.setCellWidget(row, 7, lbl_web_status)
 
         # 8. Jobs Count Badge
-        lbl_jobs = QLabel(f"💼 {comp.job_count}")
+        discovered = comp.jobs_discovered or 0
+        # "matching / discovered" when the portal holds vacancies the search did not match
+        lbl_jobs = QLabel(f"💼 {comp.job_count} / {discovered}" if discovered > comp.job_count
+                          else f"💼 {comp.job_count}")
+        lbl_jobs.setToolTip(comp.discovery_note())
         lbl_jobs.setStyleSheet("font-weight: 700; color: #38BDF8; padding: 2px 6px;")
         lbl_jobs.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        set_sort_value(self.table, row, 8, comp.job_count)
         self.table.setCellWidget(row, 8, lbl_jobs)
 
         # 9. Emails Count Badge
         lbl_emails = QLabel(f"✉️ {comp.email_count}")
         lbl_emails.setStyleSheet("font-weight: 700; color: #34D399; padding: 2px 6px;")
         lbl_emails.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        set_sort_value(self.table, row, 9, comp.email_count)
         self.table.setCellWidget(row, 9, lbl_emails)
 
         # 10. Enrichment Status Badge
         lbl_enrich = QLabel(comp.enrichment_status)
         lbl_enrich.setStyleSheet(get_status_badge_style(comp.enrichment_status))
         lbl_enrich.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        set_sort_value(self.table, row, 10, comp.enrichment_status)
         self.table.setCellWidget(row, 10, lbl_enrich)
 
         # 11. Action Buttons Container (Quick Contact HR / View)
@@ -253,17 +271,17 @@ class ResultsWidget(QWidget):
         btn_layout.setContentsMargins(4, 2, 4, 2)
         btn_layout.setSpacing(6)
 
-        btn_contact = QPushButton("✉️ Contact HR")
+        btn_contact = QPushButton("Contact HR")
         btn_contact.setObjectName("btnPrimary")
-        btn_contact.setStyleSheet("background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0284C7, stop:1 #06B6D4); font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 4px;")
+        btn_contact.setStyleSheet("background-color: #234C54; color: #A6F3E5; font-size: 11px; font-weight: 700; min-height: 0; padding: 3px 8px; border-radius: 4px;")
         btn_contact.setFixedHeight(26)
         btn_contact.clicked.connect(lambda checked=False, cid=comp.id: self.contact_hr_requested.emit(cid))
         btn_layout.addWidget(btn_contact)
 
-        btn_view = QPushButton("👁️")
+        btn_view = QPushButton("View")
         btn_view.setObjectName("btnAction")
-        btn_view.setStyleSheet("font-size: 11px; padding: 3px 6px; border-radius: 4px;")
-        btn_view.setFixedWidth(30)
+        btn_view.setStyleSheet("font-size: 11px; min-height: 0; padding: 3px 6px; border-radius: 4px;")
+        btn_view.setFixedWidth(45)
         btn_view.setFixedHeight(26)
         btn_view.setToolTip("View Company Details")
         btn_view.clicked.connect(lambda checked=False, cid=comp.id: self.company_selected.emit(cid))
@@ -272,7 +290,7 @@ class ResultsWidget(QWidget):
         self.table.setCellWidget(row, 11, btn_container)
 
     def _apply_filters(self):
-        self._refresh_table()
+        self.refresh_timer.start()
 
     def _on_row_double_clicked(self, index):
         row = index.row()

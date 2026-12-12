@@ -3,6 +3,7 @@ Deduplication Service providing multi-signal matching for companies and job posi
 Preserves distinct positions within the same company while merging identical listings across different job sources.
 """
 
+import re
 from typing import List, Optional, Tuple, Dict, Any
 from difflib import SequenceMatcher
 from database.models import Company, Job, JobSource, NormalizedJob
@@ -235,15 +236,15 @@ class DeduplicationService:
             normalized_title=norm_title,
             job_url=norm_job.source_url,
             location=norm_job.location,
-            employment_type=norm_job.employment_type or "Full-time",
+            employment_type=norm_job.employment_type,
             department=norm_job.department,
             experience=norm_job.experience,
-            remote_type=norm_job.remote_type or "On-site",
+            remote_type=norm_job.remote_type,
             posted_date=norm_job.posted_date,
             description=norm_job.description,
             requirements=norm_job.requirements,
             salary=norm_job.salary,
-            work_mode=norm_job.remote_type or "On-site",
+            work_mode=norm_job.remote_type,
             source=norm_job.source,
             sources=[source_obj],
             skills=norm_job.skills,
@@ -267,6 +268,28 @@ class DeduplicationService:
         - Skills Match: 10% (Jaccard similarity of extracted skills)
         - Description Match: 10% (Text overlap ratio)
         """
+        from notifications.identity import canonical_url
+        incoming_url = canonical_url(incoming.source_url)
+        for source in existing.sources:
+            if (incoming.source_job_id and source.source == incoming.source
+                    and source.source_job_id == incoming.source_job_id):
+                return 100.0
+            if incoming_url and incoming_url == canonical_url(source.source_url):
+                return 100.0
+        if incoming_url and incoming_url == canonical_url(existing.job_url):
+            return 100.0
+        # Explicitly distinct source IDs, seniority, employment, or cities must not
+        # be outweighed by the company's large baseline similarity score.
+        if incoming.source_job_id and any(
+            s.source == incoming.source and s.source_job_id and s.source_job_id != incoming.source_job_id
+            for s in existing.sources
+        ):
+            return 0.0
+        normalize_type = lambda text: re.sub(r"[^a-z]", "", (text or "").lower())
+        if (existing.employment_type and incoming.employment_type
+                and normalize_type(existing.employment_type) != normalize_type(incoming.employment_type)):
+            return 0.0
+
         # 1. Company Score: 40%
         company_score = 40.0
 
@@ -282,14 +305,16 @@ class DeduplicationService:
             inc_tokens = set(norm_incoming_title.split())
             
             # Key differentiators: senior, junior, lead, principal, intern, architect, manager
-            differentiators = {"senior", "junior", "lead", "principal", "intern", "architect", "manager", "director", "head", "ii", "iii", "iv", "staff"}
+            differentiators = {"senior", "junior", "lead", "principal", "intern", "architect", "manager", "director", "head", "ii", "iii", "iv", "staff", "frontend", "backend", "java", "python"}
             diff_mismatch = (cand_tokens & differentiators) ^ (inc_tokens & differentiators)
             if diff_mismatch:
                 # If seniority differs, penalize title match significantly so they remain separate positions
-                title_sim = 0.3
+                return 0.0
             else:
                 title_sim = SequenceMatcher(None, cand_norm_title, norm_incoming_title).ratio()
 
+        if title_sim < 0.75:
+            return 0.0
         title_score = title_sim * 25.0
 
         # 3. Location Score: 15%
@@ -304,9 +329,7 @@ class DeduplicationService:
         elif loc1 in loc2 or loc2 in loc1:
             loc_score = 15.0
         else:
-            # Check city overlap
-            loc_sim = SequenceMatcher(None, loc1, loc2).ratio()
-            loc_score = loc_sim * 15.0
+            return 0.0
 
         # 4. Skills Match: 10%
         skills1 = set(s.lower() for s in (existing.skills or []))

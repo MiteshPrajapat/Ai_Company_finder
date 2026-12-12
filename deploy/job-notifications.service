@@ -1,0 +1,19 @@
+[Unit]
+Description=AI Job Finder notification service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=jobfinder
+WorkingDirectory=/opt/ai-job-finder
+EnvironmentFile=/opt/ai-job-finder/.env
+ExecStart=/opt/ai-job-finder/.venv/bin/python -m notifications
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=180
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

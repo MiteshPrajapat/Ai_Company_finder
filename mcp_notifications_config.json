@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "job-notifications": {
+      "command": "D:\\AI_job_finder\\.venv\\Scripts\\python.exe",
+      "args": ["D:\\AI_job_finder\\notification_mcp.py"],
+      "env": {"DATABASE_PATH": "D:\\AI_job_finder\\data\\job_finder.db"}
+    }
+  }
+}

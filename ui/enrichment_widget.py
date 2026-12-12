@@ -371,6 +371,7 @@ class EnrichmentWidget(QWidget):
             <tr><td><b>Industry / Category:</b></td><td>{comp.company_type or comp.category or 'N/A'}</td></tr>
             <tr><td><b>LinkedIn Profile:</b></td><td>{li_link}</td></tr>
             <tr><td><b>Career Portal:</b></td><td>{car_link} (Status: <b style='color: #38BDF8;'>{comp.career_status}</b>)</td></tr>
+            <tr><td><b>Vacancy Discovery:</b></td><td>{comp.discovery_note() or 'Not searched yet'}</td></tr>
         </table>
         """
         self.overview_label.setText(overview_html)

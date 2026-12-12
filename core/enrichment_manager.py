@@ -4,8 +4,9 @@ job extraction & scoring, contact extraction, and database persistence.
 """
 
 from datetime import datetime
+import re
 from typing import Optional, Callable, Dict, Any, List
-from database.models import Company, Job, Contact, JobSource
+from database.models import Company, Job, Contact, JobSource, merge_job
 from database.repositories import CompaniesRepository, JobsRepository, ContactsRepository
 from scrapers.website import WebsiteChecker
 from scrapers.careers import CareersScraper
@@ -16,6 +17,7 @@ from core.job_matcher import JobMatcher
 from core.normalizer import JobNormalizer
 from utils.logger import get_logger
 from utils.url_utils import clean_url, extract_domain
+from config.settings import settings
 
 logger = get_logger("enrichment_manager")
 
@@ -36,6 +38,7 @@ class EnrichmentManager:
         self.browser_manager = browser_manager
         self.normalizer = JobNormalizer()
 
+        self.last_report: Dict[str, Any] = {}
         self.website_checker = WebsiteChecker()
         self.careers_scraper = CareersScraper(browser_manager=self.browser_manager)
         self.contacts_scraper = ContactsScraper()
@@ -47,7 +50,10 @@ class EnrichmentManager:
         step_callback: Optional[Callable[[Company, str, str], None]] = None,
         is_stopped: Optional[Callable[[], bool]] = None,
         enrich_career_portals: bool = True,
-        enrich_linkedin_website: bool = True
+        enrich_linkedin_website: bool = True,
+        search_mode: Optional[str] = None,
+        intent: Optional[Any] = None,
+        budget: Optional[Any] = None
     ) -> Company:
         """
         Executes granular enrichment pipeline for one company.
@@ -169,42 +175,8 @@ class EnrichmentManager:
             career_html = None
             if enrich_career_portals:
                 if company.website_url:
-                    emit_step("Career Portal Enrich", f"Discovering ATS & Career Portal for '{company.name}'...")
-                    career_url, career_source = self.careers_scraper.discover_career_url(
-                        base_url=company.website_url,
-                        company_name=company.name,
-                        homepage_html=html
-                    )
-                    company.career_url = career_url
-                    company.career_url_source = career_source
-                    company.career_status = "FOUND" if career_url else "NOT_FOUND"
-
-                    if career_url:
-                        emit_step("Career Portal Enrich", f"Found Career Portal: {career_url} ({career_source})")
-                        emit_step("Career Portal Enrich", "Extracting active job postings and calculating relevance scores...")
-                        extracted_jobs = self.careers_scraper.extract_jobs(
-                            career_url=career_url,
-                            company_id=company.id,
-                            job_matcher=job_matcher
-                        )
-                        saved_jobs_count = 0
-                        for job in extracted_jobs:
-                            job.source = "career_portal"
-                            job.normalized_title = self.normalizer.normalize_job_title(job.title)
-                            job.skills = self.normalizer.extract_skills(f"{job.title} {job.description or ''} {job.requirements or ''}")
-                            source_obj = JobSource(
-                                job_id=job.id or 0,
-                                source="career_portal",
-                                source_url=job.job_url or career_url,
-                                is_primary=True
-                            )
-                            job.sources = [source_obj]
-                            self.jobs_repo.upsert(job)
-                            saved_jobs_count += 1
-                        company.job_count = saved_jobs_count
-                        emit_step("Career Portal Enrich", f"Extracted {saved_jobs_count} matching job opening(s)")
-                    else:
-                        emit_step("Career Portal Enrich", "No direct career portal located on website")
+                    self._enrich_career_jobs(company, job_matcher, html, emit_step, is_stopped,
+                                             search_mode, intent, budget)
                 else:
                     emit_step("Career Portal Enrich", "Skipped career search (no website available)")
             else:
@@ -279,3 +251,376 @@ class EnrichmentManager:
             emit_step("Failed", f"Error: {str(e)}")
 
         return company
+
+    # ------------------------------------------------------------------
+    # Career job discovery pipeline
+    # ------------------------------------------------------------------
+    @property
+    def retrieval_engine(self):
+        """One multi-level retrieval engine per manager (pooled HTTP client, shared scraper)."""
+        engine = self.__dict__.get("_retrieval_engine")
+        if engine is None or engine.scraper is not self.careers_scraper:
+            from core.retrieval.retrieval_engine import IntelligentWebRetrievalEngine
+            engine = IntelligentWebRetrievalEngine(self.careers_scraper)
+            self.__dict__["_retrieval_engine"] = engine
+        return engine
+
+    def _enrich_career_jobs(self, company: Company, job_matcher: JobMatcher, html: str,
+                            emit_step: Callable[[str, str], None], is_stopped: Optional[Callable[[], bool]],
+                            search_mode: Optional[str], intent: Optional[Any], budget: Optional[Any]) -> None:
+        """Retrieval engine (memory -> feed -> HTML/DOM -> crawl -> browser agent) -> validate/filter/dedupe -> save."""
+        import time as _time
+        from core.ai.portal_memory import PortalMemory
+
+        stopped = is_stopped or (lambda: False)
+        cfg = settings.get_config()
+        mode = (search_mode or getattr(cfg, "search_mode", "smart") or "smart").lower()
+        started = _time.monotonic()
+        step = "Career Portal Enrich"
+        memory = PortalMemory(self.companies_repo.db)
+        report: Dict[str, Any] = {"company": company.name, "mode": mode, "portal_found": False,
+                                  "platform": "custom", "pages_visited": 0, "ai_calls": 0, "tokens": 0,
+                                  "cache_hits": 0, "jobs_discovered": 0, "relevant_jobs": 0,
+                                  "duplicates_removed": 0, "filtered_out": 0, "outcome": None,
+                                  "learned_path_used": False, "alternative_queries": []}
+        self.last_report = report
+
+        def browser_stage(career_url, platform, matcher):
+            company.career_url, company.career_url_source = career_url, None
+            return self._adaptive_discovery(company, matcher, career_url, platform, memory,
+                                            emit_step, stopped, mode, intent, budget, report)
+
+        result = self.retrieval_engine.discover_jobs(
+            company, job_matcher, intent, budget, stopped, mode=mode, memory=memory, homepage_html=html,
+            emit=lambda message: emit_step(step, message), browser_stage=browser_stage, report=report)
+        diag = result.diagnostics
+        report["diagnostics"] = diag
+        # Pages read without a browser count as visited pages too.
+        report["pages_visited"] = int(report.get("pages_visited", 0) or 0) + \
+            int("http_html" in diag["retrieval_levels"]) + int(diag.get("pages_crawled", 0) or 0)
+        for key in ("tabs_activated", "accordions_expanded", "browser_actions", "browser_action_failures",
+                    "ai_decisions"):
+            diag[key] = int(report.get(key, 0) or 0)
+        for title in report.get("agent_discovered", []):
+            if title.casefold() not in {item.casefold() for item in diag["discovered_titles"]}:
+                diag["discovered_titles"].append(title)
+        diag["rejected"] += [item for item in report.get("agent_rejected", [])
+                             if (item["title"], item["stage"]) not in {(r["title"], r["stage"]) for r in diag["rejected"]}]
+        cached_url = result.cached_url
+        if "browser_agent" not in diag["retrieval_levels"]:
+            company.career_url = result.career_url
+            company.career_url_source = result.career_source
+        else:   # the agent may have located the portal itself (source "ai_navigation")
+            company.career_url_source = company.career_url_source or result.career_source
+        company.career_status = "FOUND" if company.career_url else "UNKNOWN"
+        extracted_jobs: List[Job] = result.jobs
+        outcome = result.outcome
+        career_url = company.career_url
+
+        for job in extracted_jobs:
+            if job.title.casefold() not in {item.casefold() for item in diag["discovered_titles"]}:
+                diag["discovered_titles"].append(job.title)
+        diag["total_discovered"] = max(len(diag["discovered_titles"]), diag.get("feed_count", 0), len(extracted_jobs))
+        report["jobs_discovered"] = diag["total_discovered"]
+        report["jobs_extracted"] = len(extracted_jobs)
+        emit_step(step, "Validating salary and eligibility...")
+        final_jobs = self._postprocess_jobs(extracted_jobs, company, intent, report)
+        saved_jobs_count = 0
+        for job in final_jobs:
+            method = (getattr(job, "evidence", {}) or {}).get("method") or job.source or "career_portal"
+            job.source = "career_portal"
+            job.company_id = company.id
+            job.normalized_title = self.normalizer.normalize_job_title(job.title)
+            job.skills = self.normalizer.extract_skills(f"{job.title} {job.description or ''} {job.requirements or ''}")
+            job.sources = [JobSource(job_id=job.id or 0, source="career_portal",
+                                     source_url=job.job_url or career_url or company.website_url,
+                                     source_job_id=job.external_job_id, is_primary=True)]
+            try:
+                self.jobs_repo.upsert(job)
+            except Exception as exc:   # one bad row must not lose the rest of the company's vacancies
+                logger.warning("Could not save job '%s' for %s: %s", job.title, company.name, exc)
+                _count_rejection(diag, job.title, "database", f"not saved: {type(exc).__name__}")
+                continue
+            memory.save_evidence(job.id, {**(getattr(job, "evidence", {}) or {}), "method": method},
+                                 job.job_url or career_url or company.website_url, method)
+            saved_jobs_count += 1
+        company.job_count = saved_jobs_count
+        report["relevant_jobs"] = saved_jobs_count
+        if company.career_url and company.career_status != "FOUND":
+            company.career_status = "FOUND"
+        report["portal_found"] = report["portal_found"] or bool(company.career_url)
+        if saved_jobs_count and company.career_url:
+            memory.success(company.company_key, company.career_url)
+        elif cached_url:
+            memory.failure(company.company_key)
+
+        # Final outcome: discovery and filtering are reported separately.
+        for item in diag["rejected"]:
+            if item["stage"] in ("profession", "validation"):
+                diag["rejections"][item["stage"]] = diag["rejections"].get(item["stage"], 0) + 1
+        discovered = diag["total_discovered"]
+        if outcome != "CANCELLED":
+            if saved_jobs_count and outcome not in ("SUCCESS", "PARTIAL_SUCCESS"):
+                outcome = "PARTIAL_SUCCESS"
+            elif not saved_jobs_count and discovered and outcome in ("SUCCESS", "PARTIAL_SUCCESS", "NO_VACANCIES", None):
+                outcome = "NO_MATCHING_JOBS"
+            elif not saved_jobs_count and not discovered and not company.career_url and \
+                    outcome in ("EXTRACTION_FAILED", "PORTAL_UNSUPPORTED", None):
+                outcome = "PORTAL_NOT_FOUND"   # nothing to extract from: more precise than a failed extraction
+        try:
+            displayed = len(self.jobs_repo.get_by_company(company.id)) if company.id else saved_jobs_count
+        except Exception:
+            displayed = saved_jobs_count
+        diag.update({"saved": saved_jobs_count, "displayed": displayed, "outcome": outcome,
+                     "duplicates": report.get("duplicates_removed", 0),
+                     "stop_reason": report.get("stop_reason") or diag.get("stop_reason") or "",
+                     "ai_calls": report["ai_calls"], "tokens": report["tokens"]})
+        diag["explanation"] = _explain_result(diag, saved_jobs_count, outcome)
+        company.discovery_outcome = outcome
+        company.jobs_discovered = discovered
+        report["outcome"] = outcome
+        report["duration_seconds"] = round(_time.monotonic() - started, 2)
+        try:
+            memory.record_compatibility(company.company_key, extract_domain(company.career_url or company.website_url) or "",
+                                        report["platform"], mode, outcome, saved_jobs_count,
+                                        report["pages_visited"], report["ai_calls"], report["tokens"],
+                                        report["duration_seconds"], report.get("stop_reason", ""),
+                                        jobs_discovered=discovered, diagnostics=diag)
+        except Exception as exc:
+            logger.debug("Compatibility record skipped for %s: %s", company.name, exc)
+        suffix = " Search completed with partial results." if outcome == "PARTIAL_SUCCESS" else ""
+        found = f" {discovered} vacancies discovered on the portal." if discovered > saved_jobs_count else ""
+        emit_step(step, f"Extracted {saved_jobs_count} matching job opening(s) [{outcome}].{suffix}{found}"
+                        + (f" {diag['explanation']}" if diag["explanation"] else ""))
+
+    def _adaptive_discovery(self, company, job_matcher, career_url, platform, memory, emit_step, stopped,
+                            mode, intent, budget, report):
+        from core.ai.career_agent import CareerAgent, SearchOutcome, configured_model
+        from core.ai.llm_runtime import InMemoryAIBudget, StructuredInvoker
+        from core.ai.portal_memory import SearchAIBudget
+        from core.ai.search_intent import expand_queries
+        from browser.browser_manager import BrowserManager
+
+        step = "Career Portal Enrich"
+        cfg = settings.get_config()
+        model = configured_model()
+        deep = mode == "deep"
+        scale = 2 if deep else 1
+        if budget is None:
+            budget = SearchAIBudget(self.companies_repo.db, company.search_id, cfg.ai_search_token_budget,
+                                    cfg.ai_search_call_budget, cfg.ai_search_max_seconds) if company.search_id else \
+                InMemoryAIBudget(cfg.ai_search_token_budget, cfg.ai_search_call_budget, cfg.ai_search_max_seconds)
+        profession = job_matcher.custom_profession or job_matcher.profession
+        locations = list(getattr(intent, "locations", None) or [])
+        location = company.city or (locations[0] if locations else "")
+        filters = _intent_filters(intent)
+        navigation = memory.get_navigation(company.company_key)
+        start_url = career_url or company.website_url
+        learned_start = None
+        if navigation and navigation.get("search_url"):
+            learned_start = navigation["search_url"]
+        elif memory.get_search_url(company.company_key):
+            learned_start = memory.get_search_url(company.company_key)
+        hints = (navigation or {}).get("hints", [])
+        if learned_start or hints:
+            emit_step(step, "Reusing learned navigation path...")
+            report["learned_path_used"] = True
+        agent_browser = self.browser_manager or BrowserManager()
+        jobs: Dict[str, Job] = {}
+        outcome = None
+        variants: List[str] = []
+
+        def run(url: str, query: str):
+            agent = CareerAgent(agent_browser, model=model, cancelled=stopped, memory=memory, budget=budget,
+                                deterministic=True, hints=hints, locations=locations, filters=filters,
+                                query_variants=getattr(job_matcher, "variants", None),
+                                max_steps=cfg.ai_navigation_steps * scale, max_calls=cfg.ai_navigation_calls * scale,
+                                max_tokens=cfg.ai_navigation_tokens * scale, max_seconds=cfg.ai_company_max_seconds,
+                                detail_pages=cfg.ai_detail_pages if deep else 0, explore_details=deep)
+            result = agent.run(url, company.name, query, location)
+            metrics = result.get("metrics", {})
+            for key in ("pages_visited", "ai_calls", "tokens", "cache_hits", "tabs_activated",
+                        "accordions_expanded", "browser_actions", "browser_action_failures"):
+                report[key] = report.get(key, 0) + int(metrics.get(key, 0) or 0)
+            report["ai_decisions"] = report.get("ai_decisions", 0) + int(metrics.get("model_actions", 0) or 0)
+            found = result.get("discovery") or {}
+            report["agent_discovered"] = list(dict.fromkeys(report.get("agent_discovered", []) + found.get("discovered", [])))
+            report["agent_rejected"] = report.get("agent_rejected", []) + found.get("rejected", [])
+            report["stop_reason"] = result.get("stop_reason", "")
+            report["search_ai_budget"] = metrics.get("search_ai_budget")
+            return result
+
+        try:
+            if not model:
+                emit_step(step, "AI model not configured; using deterministic navigation only")
+            emit_step(step, "Analyzing career site navigation...")
+            discovery = run(learned_start or start_url, profession)
+            if learned_start and learned_start != start_url and not discovery.get("jobs") and \
+                    discovery.get("outcome") not in (SearchOutcome.CANCELLED, SearchOutcome.BUDGET_EXHAUSTED):
+                emit_step(step, "Learned path is outdated; re-discovering the portal...")
+                memory.path_failure(company.company_key)
+                discovery = run(start_url, profession)
+            for job in discovery.get("jobs", []):
+                merge_job(jobs, job)
+            outcome = discovery.get("outcome")
+            portal_url = discovery.get("portal_url")
+            if portal_url and platform == "custom" and portal_url != start_url:
+                emit_step(step, f"Opening external recruitment website... {portal_url}")
+            search_entry = discovery.get("search_entry_url")
+            if search_entry:
+                emit_step(step, "Analyzing search interface...")
+            if not jobs and search_entry and not stopped() and outcome not in (
+                    SearchOutcome.CANCELLED, SearchOutcome.BUDGET_EXHAUSTED, SearchOutcome.ACCESS_RESTRICTED,
+                    SearchOutcome.AUTHENTICATION_REQUIRED, SearchOutcome.HUMAN_INTERVENTION_REQUIRED):
+                invoker = StructuredInvoker(model, memory=memory, budget=budget, cancelled=stopped) if deep and model else None
+                variants = expand_queries(profession, limit=max(0, cfg.ai_max_query_variants) * scale, invoker=invoker,
+                                          intent=intent)
+                for variant in variants:
+                    if stopped() or jobs:
+                        break
+                    emit_step(step, f"Searching alternative job titles: {variant}")
+                    report["alternative_queries"].append(variant)
+                    alt = run(search_entry, variant)
+                    for job in alt.get("jobs", []):
+                        merge_job(jobs, job)
+                    if alt.get("jobs"):
+                        discovery, outcome = alt, alt.get("outcome")
+            if discovery.get("metrics", {}).get("detail_pages_visited"):
+                emit_step(step, "Extracting additional result pages and job details...")
+            if jobs:
+                if not career_url and portal_url:
+                    company.career_url = portal_url
+                    company.career_url_source = "ai_navigation"
+                    company.career_status = "FOUND"
+                visited = discovery.get("visited_urls") or []
+                if visited:
+                    from scrapers.ats_feeds import detect_platform
+                    memory.save_path(company.company_key, visited, discovery.get("search_entry_url"),
+                                     hints=discovery.get("path_hints") or None,
+                                     platform=detect_platform(portal_url or visited[-1])[0],
+                                     domain=extract_domain(visited[-1]),
+                                     pagination_strategy="next_control" if discovery.get("pages_paginated") else None,
+                                     extraction_strategy="ai_navigation")
+            metrics = discovery.get("metrics", {})
+            usage = report.get("search_ai_budget") or {}
+            budget_detail = (f", search total {usage.get('calls', 0)} calls / "
+                             f"{usage.get('actual_tokens', 0) + usage.get('reserved_tokens', 0)} tokens / "
+                             f"{usage.get('cache_hits', 0)} cache hits" if usage else "")
+            emit_step(step, f"AI navigation: {report['pages_visited']} pages, {len(jobs)} jobs, "
+                            f"{report['ai_calls']} calls, {report['tokens']} tokens, "
+                            f"{metrics.get('heuristic_actions', 0)} deterministic steps{budget_detail}; "
+                            f"{discovery.get('stop_reason', 'budget reached')}")
+        except Exception as exc:
+            logger.warning("AI career navigation failed for %s: %s", company.name, exc)
+            outcome = outcome or "EXTRACTION_FAILED"
+            report["stop_reason"] = f"navigation error: {type(exc).__name__}"
+        finally:
+            if agent_browser is not self.browser_manager:
+                agent_browser.close()
+        return list(jobs.values()), outcome
+
+    def _postprocess_jobs(self, jobs: List[Job], company: Company, intent: Optional[Any],
+                          report: Dict[str, Any]) -> List[Job]:
+        """Normalize, validate, filter and deduplicate before persistence."""
+        from core.job_filters import annotate_job, evaluate_job
+        from notifications.identity import canonical_url
+
+        diag = report.setdefault("diagnostics", {"rejections": {}, "rejected": []})
+        unique: Dict[str, Job] = {}
+        filtered = invalid = duplicates = 0
+        # A link used by several different titles (the listing page, one shared apply form)
+        # is not a job identity.
+        titles_by_url: Dict[str, set] = {}
+        for job in jobs:
+            if job.job_url and not job.job_url.lower().startswith(("http://", "https://")):
+                job.job_url = None
+            titles_by_url.setdefault(canonical_url(job.job_url) or "", set()).add(" ".join(job.title.split()).casefold())
+        for job in jobs:
+            if not is_plausible_job_title(job.title):
+                invalid += 1
+                _count_rejection(diag, job.title, "invalid", "not a plausible job title")
+                continue
+            url = canonical_url(job.job_url)
+            if not url or len(titles_by_url.get(url, ())) > 1 or \
+                    (company.career_url and url == canonical_url(company.career_url)):
+                job.url_shared = True
+            annotate_job(job)
+            if intent is not None and getattr(intent, "has_filters", lambda: False)():
+                verdict = evaluate_job(job, intent)
+                evidence = dict(getattr(job, "evidence", {}) or {})
+                evidence["eligibility"] = verdict.status
+                if verdict.reasons:
+                    evidence["eligibility_reasons"] = "; ".join(verdict.reasons)[:300]
+                job.evidence = evidence
+                if not verdict.keep:
+                    filtered += 1
+                    failed = [rule for rule, ok in verdict.confirmed.items() if ok is False] or \
+                        [rule for rule in verdict.unknown[:1]] or ["eligibility"]
+                    _count_rejection(diag, job.title, failed[0], "; ".join(verdict.reasons)[:200])
+                    continue
+            title = " ".join(job.title.split()).casefold()
+            location = (job.location or "").strip().casefold()
+            key = f"{url}|{title}|{location}" if job.url_shared else (url or f"{title}|{location}")
+            if key in unique:
+                existing = unique[key]
+                for name in ("description", "location", "salary", "experience", "employment_type",
+                             "department", "posted_date", "work_mode"):
+                    if not getattr(existing, name) and getattr(job, name):
+                        setattr(existing, name, getattr(job, name))
+                duplicates += 1
+                continue
+            unique[key] = job
+        report["duplicates_removed"] = report.get("duplicates_removed", 0) + duplicates
+        report["invalid_rejected"] = report.get("invalid_rejected", 0) + invalid
+        report["filtered_out"] = report.get("filtered_out", 0) + filtered
+        return list(unique.values())
+
+
+def _count_rejection(diag: Dict[str, Any], title: str, stage: str, reason: str) -> None:
+    diag.setdefault("rejections", {})[stage] = diag.setdefault("rejections", {}).get(stage, 0) + 1
+    if len(diag.setdefault("rejected", [])) < 80:
+        diag["rejected"].append({"title": (title or "")[:80], "stage": stage, "reason": reason})
+
+
+def _explain_result(diag: Dict[str, Any], saved: int, outcome: Optional[str]) -> str:
+    """One sentence that explains a zero-job result from recorded facts only."""
+    if saved:
+        return ""
+    discovered = diag.get("total_discovered", 0)
+    if outcome == "CANCELLED":
+        return "Search was cancelled before extraction finished."
+    if discovered:
+        counts = ", ".join(f"{count} by {stage}" for stage, count in sorted(diag.get("rejections", {}).items()))
+        return f"{discovered} vacancies were found but none matched the search" + (f" (rejected: {counts})." if counts else ".")
+    if outcome == "NO_VACANCIES":
+        return "The career page states that there are no current openings."
+    if not diag.get("career_page_detected"):
+        return "No career page was found for this company."
+    reason = diag.get("stop_reason") or "no vacancy structure was recognised on the career page"
+    pending = diag.get("unexplored_sections", 0)
+    return f"No vacancies could be extracted ({reason})" + (f"; {pending} interactive section(s) were not explored." if pending else ".")
+
+
+GENERIC_TITLES = re.compile(
+    r"^(?:careers?|jobs?|join\s+us|apply(?:\s+now)?|view\s+(?:all\s+)?jobs|search\s+jobs|open\s+positions|"
+    r"learn\s+more|read\s+more|next(?:\s+page)?|load\s+more|home|about(?:\s+us)?|contact(?:\s+us)?|"
+    r"current\s+openings|opportunities|see\s+all|explore)$", re.I)
+
+
+def is_plausible_job_title(title: Optional[str]) -> bool:
+    text = " ".join((title or "").split())
+    return 3 <= len(text) <= 160 and not GENERIC_TITLES.match(text) and not re.fullmatch(r"[\d\W]+", text)
+
+
+def _intent_filters(intent: Optional[Any]) -> List[str]:
+    if intent is None:
+        return []
+    values: List[str] = []
+    employment = getattr(intent, "employment_type", None)
+    values += {"internship": ["Internship", "Intern"], "full_time": ["Full Time", "Full-time"],
+               "part_time": ["Part Time", "Part-time"], "contract": ["Contract"]}.get(employment, [])
+    for mode in getattr(intent, "work_modes", None) or []:
+        values += {"remote": ["Remote"], "hybrid": ["Hybrid"], "onsite": ["On-site", "Onsite", "Office"]}[mode]
+    if getattr(intent, "experience_level", None) == "fresher":
+        values += ["Fresher", "Entry Level", "Entry-level", "Graduate"]
+    return values

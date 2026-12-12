@@ -2,6 +2,8 @@
 Applications Tracker dashboard widget displaying application pipeline, status badges, activity logs, and dispatch actions.
 """
 
+from ui.table_utils import set_sort_value
+
 import webbrowser
 from typing import List, Optional
 from PyQt6.QtWidgets import (
@@ -183,12 +185,14 @@ class ApplicationsWidget(QWidget):
             score_lbl = QLabel(f"{app.match_score}%")
             score_lbl.setStyleSheet(get_relevance_badge_style(app.match_score))
             score_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            set_sort_value(self.table, row, 3, app.match_score)
             self.table.setCellWidget(row, 3, score_lbl)
 
             # 4. Status Badge
             status_lbl = QLabel(app.status or "DRAFT")
             status_lbl.setStyleSheet(get_status_badge_style(app.status or "DRAFT"))
             status_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            set_sort_value(self.table, row, 4, app.status or "DRAFT")
             self.table.setCellWidget(row, 4, status_lbl)
 
             # 5. Updated At
@@ -211,7 +215,7 @@ class ApplicationsWidget(QWidget):
             open_btn = QPushButton("🚀 Send")
             open_btn.setObjectName("btnPrimary")
             open_btn.setFixedHeight(26)
-            open_btn.setStyleSheet("font-size: 11px; padding: 3px 8px;")
+            open_btn.setStyleSheet("font-size: 11px; min-height: 0; padding: 3px 8px;")
             open_btn.clicked.connect(lambda checked=False, a=app: self._open_application_in_chrome(a))
             btn_layout.addWidget(open_btn)
 
@@ -219,7 +223,7 @@ class ApplicationsWidget(QWidget):
             status_btn = QPushButton("⚙️ Status")
             status_btn.setObjectName("btnAction")
             status_btn.setFixedHeight(26)
-            status_btn.setStyleSheet("font-size: 11px; padding: 3px 8px;")
+            status_btn.setStyleSheet("font-size: 11px; min-height: 0; padding: 3px 8px;")
             status_btn.clicked.connect(lambda checked=False, a=app, b=status_btn: self._show_status_menu(a, b))
             btn_layout.addWidget(status_btn)
 
@@ -227,7 +231,7 @@ class ApplicationsWidget(QWidget):
             log_btn = QPushButton("📜 Log")
             log_btn.setObjectName("btnAction")
             log_btn.setFixedHeight(26)
-            log_btn.setStyleSheet("font-size: 11px; padding: 3px 8px;")
+            log_btn.setStyleSheet("font-size: 11px; min-height: 0; padding: 3px 8px;")
             log_btn.clicked.connect(lambda checked=False, a=app: self._show_activity_log(a))
             btn_layout.addWidget(log_btn)
 

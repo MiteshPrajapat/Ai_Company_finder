@@ -19,6 +19,11 @@ class Database:
 
     def __new__(cls, db_path: Optional[str] = None):
         with cls._lock:
+            # Explicit paths must never silently reuse a different database.
+            if db_path is not None:
+                instance = super(Database, cls).__new__(cls)
+                instance._init_db(db_path)
+                return instance
             if cls._instance is None:
                 cls._instance = super(Database, cls).__new__(cls)
                 cls._instance._init_db(db_path)
@@ -254,6 +259,8 @@ class Database:
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_applications_status ON applications(status);")
 
         conn.commit()
+        from notifications.migrations import migrate
+        migrate(conn)
         logger.info(f"Database schema initialized at {self.db_path}")
 
     def _run_migrations(self, conn: sqlite3.Connection):
@@ -333,6 +340,13 @@ class Database:
                 cursor.execute("ALTER TABLE companies ADD COLUMN website TEXT;")
             except Exception:
                 pass
+
+        for column, ddl in (("discovery_outcome", "TEXT"), ("jobs_discovered", "INTEGER")):
+            if column not in existing_comp_cols:
+                try:
+                    cursor.execute(f"ALTER TABLE companies ADD COLUMN {column} {ddl};")
+                except Exception:
+                    pass
 
         # Backfill company_key for existing rows without company_key
         try:

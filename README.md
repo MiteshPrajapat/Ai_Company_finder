@@ -1,5 +1,7 @@
 # 🚀 Job Finder AI — Autonomous Multi-Source Job Discovery, Deduplication & AI Outreach Engine
 
+**Job alerts:** The root application now includes an independent daily notification service, verified subscriptions, persistent delivery tracking, notification MCP tools, and a redesigned notification dashboard. See [setup, deployment, and delivery guarantees](docs/notifications.md). Run the root `main.py`; the nested `AI_job_finder/` folder is an older copy.
+
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![PyQt6](https://img.shields.io/badge/GUI-PyQt6-green.svg)](https://pypi.org/project/PyQt6/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
