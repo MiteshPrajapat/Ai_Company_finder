@@ -281,6 +281,8 @@ class CompaniesRepository:
                     github_url = COALESCE(?, github_url),
                     other_social_urls = COALESCE(?, other_social_urls),
                     enrichment_status = CASE WHEN ? != 'PENDING' THEN ? ELSE enrichment_status END,
+                    discovery_outcome = COALESCE(?, discovery_outcome),
+                    jobs_discovered = COALESCE(?, jobs_discovered),
                     updated_at = ?
                 WHERE id = ?
             """, (
@@ -294,7 +296,8 @@ class CompaniesRepository:
                 company.career_status, company.career_status, company.linkedin_url,
                 company.facebook_url, company.instagram_url, company.twitter_url,
                 company.youtube_url, company.github_url, company.other_social_urls,
-                company.enrichment_status, company.enrichment_status, now, company.id
+                company.enrichment_status, company.enrichment_status,
+                company.discovery_outcome, company.jobs_discovered, now, company.id
             ))
         else:
             cursor.execute("""
@@ -513,17 +516,41 @@ class JobSourcesRepository:
 
 
 class JobsRepository:
+    def get_by_id(self, job_id: int) -> Optional[Job]:
+        row = self.db.get_connection().execute("SELECT j.*, c.name company_name FROM jobs j JOIN companies c ON c.id=j.company_id WHERE j.id=?", (job_id,)).fetchone()
+        return self._row_to_job(dict(row)) if row else None
+
     def __init__(self, db: Optional[Database] = None):
         self.db = db or Database()
         self.sources_repo = JobSourcesRepository(self.db)
 
     def upsert(self, job: Job) -> int:
         conn = self.db.get_connection()
+        try:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            return self._upsert_job(job)
+        except Exception:
+            conn.rollback()
+            raise
+
+    def _upsert_job(self, job: Job) -> int:
+        from notifications.identity import fingerprint, canonical_url
+        conn = self.db.get_connection()
         cursor = conn.cursor()
         now = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
 
         clean_title = (job.title or "").strip().lower()
         norm_title = (job.normalized_title or clean_title).strip().lower()
+        if not clean_title:
+            raise ValueError("Job title is required")
+        if not job.external_job_id:
+            primary = next((s for s in job.sources if s.source_job_id and s.is_primary), None)
+            if primary:
+                job.external_job_id = primary.source_job_id
+                job.source = primary.source
+        job.job_url = canonical_url(job.job_url) or None
+        identity = fingerprint(job.to_dict())
 
         # Find existing job under same company by exact title or normalized_title
         existing = None
@@ -531,13 +558,36 @@ class JobsRepository:
             cursor.execute("SELECT id FROM jobs WHERE id = ? LIMIT 1", (job.id,))
             existing = cursor.fetchone()
 
-        if not existing:
+        if not existing and job.url_shared:
+            # The URL is a page/application link shared by several vacancies: never match on it.
+            cursor.execute("""
+                SELECT id FROM jobs
+                WHERE job_fingerprint = ? OR (company_id = ? AND LOWER(TRIM(title)) = ?
+                  AND (LOWER(TRIM(COALESCE(location,''))) = LOWER(TRIM(COALESCE(?,'')))
+                       OR COALESCE(location,'') = '' OR COALESCE(?,'') = ''))
+                ORDER BY (job_fingerprint = ?) DESC, (COALESCE(job_url,'') = COALESCE(?,'')) DESC, id LIMIT 1
+            """, (identity, job.company_id, clean_title, job.location, job.location, identity, job.job_url))
+            existing = cursor.fetchone()
+        elif not existing:
             cursor.execute("""
                 SELECT id FROM jobs 
-                WHERE company_id = ? AND (LOWER(TRIM(title)) = ? OR LOWER(TRIM(normalized_title)) = ?)
-                LIMIT 1
-            """, (job.company_id, clean_title, norm_title))
+                WHERE job_fingerprint = ? OR (job_url = ? AND ? IS NOT NULL) OR (company_id = ?
+                  AND (LOWER(TRIM(title)) = ? OR LOWER(TRIM(normalized_title)) = ?)
+                  AND LOWER(TRIM(COALESCE(location,''))) = LOWER(TRIM(COALESCE(?,'')))
+                  AND (job_url IS NULL OR ? IS NULL))
+                ORDER BY (job_fingerprint = ?) DESC, (LOWER(TRIM(title)) = ?) DESC, id LIMIT 1
+            """, (identity, job.job_url, job.job_url, job.company_id, clean_title, norm_title, job.location,
+                  job.job_url, identity, clean_title))
             existing = cursor.fetchone()
+            if existing and job.job_url:
+                # A URL-only match that would rename the row onto another row's (company, title, url)
+                # means the URL is shared by distinct vacancies: keep them apart.
+                row = cursor.execute("SELECT LOWER(TRIM(title)) FROM jobs WHERE id = ?", (existing["id"],)).fetchone()
+                clash = cursor.execute(
+                    "SELECT 1 FROM jobs WHERE company_id = ? AND title = ? AND job_url = ? AND id != ? LIMIT 1",
+                    (job.company_id, job.title, job.job_url, existing["id"])).fetchone()
+                if row and row[0] != clean_title and clash:
+                    existing = None
 
         if existing:
             job.id = existing["id"]
@@ -581,6 +631,20 @@ class JobsRepository:
                 job.source, job.relevance_score, 1 if job.is_active else 0, now, now
             ))
             job.id = cursor.lastrowid
+
+        # First-seen time and fingerprint are immutable across refreshes.
+        new_url = job.job_url
+        if new_url and conn.execute(
+                "SELECT 1 FROM jobs WHERE company_id = ? AND title = ? AND job_url = ? AND id != ? LIMIT 1",
+                (job.company_id, job.title, new_url, job.id)).fetchone():
+            new_url = None   # keep the stored URL rather than collide with a sibling vacancy
+        conn.execute("""UPDATE jobs SET job_url=COALESCE(?,job_url),
+            job_fingerprint=COALESCE(job_fingerprint,?), first_seen_at=COALESCE(first_seen_at,?,created_at,?),
+            posted_at=COALESCE(?,posted_at,CASE WHEN julianday(posted_date) IS NOT NULL THEN datetime(posted_date) END),
+            external_job_id=COALESCE(?,external_job_id), application_deadline=COALESCE(?,application_deadline),
+            salary_min=COALESCE(?,salary_min), salary_currency=COALESCE(?,salary_currency) WHERE id=?""",
+            (new_url, identity, job.first_seen_at, now, job.posted_at, job.external_job_id, job.application_deadline,
+             job.salary_min, job.salary_currency, job.id))
 
         # Attach and sync job sources
         if job.id and job.sources:
@@ -637,7 +701,7 @@ class JobsRepository:
         """, (company_id,))
         return [self._row_to_job(dict(row)) for row in cursor.fetchall()]
 
-    def get_all_jobs(self, min_relevance: int = 0, source_filter: Optional[str] = None, limit: int = 1000) -> List[Job]:
+    def get_all_jobs(self, min_relevance: int = 0, source_filter: Optional[str] = None, limit: int = 1000, search_id: Optional[int] = None) -> List[Job]:
         conn = self.db.get_connection()
         cursor = conn.cursor()
         
@@ -649,6 +713,10 @@ class JobsRepository:
             WHERE j.relevance_score >= ?
         """
         params: List[Any] = [min_relevance]
+
+        if search_id is not None:
+            query += " AND c.search_id = ?"
+            params.append(search_id)
 
         if source_filter and source_filter != "All":
             query += " AND (j.source = ? OR js.source = ?)"
@@ -702,16 +770,17 @@ class ContactsRepository:
         cursor.execute("SELECT * FROM contacts WHERE company_id = ? ORDER BY id ASC", (company_id,))
         return [Contact(**dict(row)) for row in cursor.fetchall()]
 
-    def get_all_contacts(self, limit: int = 1000) -> List[Dict[str, Any]]:
+    def get_all_contacts(self, limit: int = 1000, search_id: Optional[int] = None) -> List[Dict[str, Any]]:
         conn = self.db.get_connection()
         cursor = conn.cursor()
         cursor.execute("""
             SELECT ct.*, c.name AS company_name, c.website_url, c.city, c.state
             FROM contacts ct
             JOIN companies c ON c.id = ct.company_id
+              WHERE (? IS NULL OR c.search_id = ?)
             ORDER BY ct.id DESC
             LIMIT ?
-        """, (limit,))
+        """, (search_id, search_id, limit))
         return [dict(row) for row in cursor.fetchall()]
 
 

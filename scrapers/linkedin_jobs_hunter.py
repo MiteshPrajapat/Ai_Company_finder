@@ -157,6 +157,7 @@ class LinkedInJobsHunter:
 
         # Step 2: Capture strictly matching jobs up to exact limit
         captured_jobs: List[Dict[str, Any]] = []
+        guest_start = 0
         seen_job_keys = set()
         scroll_attempts = 0
         max_scrolls = 8

@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Career | Northwind IT Solutions</title></head>
+<body>
+<!-- Controlled fixture: structure of an accordion-based career page (Bootstrap 4 collapse inside
+     "faq" wrappers, a large services mega menu, application forms in tabs, enquiry popup, chat link).
+     Company, vacancies and text are fictional. -->
+<div class="wsmenu clearfix">
+  <ul class="mobile-sub wsmenu-list" id="main-list">
+    <li><a href="/index.html">Home</a></li>
+    <li><span>Hire</span>
+      <div class="megamenu clearfix submenumon"><div class="megaMenu_tabs hireMegaMenu"><div class="megamenu_inner clearfix">
+        <!--MEGAMENU-->
+      </div></div></div>
+    </li>
+    <li><a href="/career.html">Career</a></li>
+    <li><a href="/contact-us.html">Contact</a></li>
+  </ul>
+</div>
+
+<section class="career_formus">
+  <div class="faq-content-wrapper">
+    <h4>We're Hiring! Your skills are valued</h4>
+    <p>Choose your area of interest and create something people love to use every day</p>
+    <div class="faq-panel">
+      <div id="accordion">
+        <div class="card">
+          <div class="card-header" id="headingOne">
+            <h5 class="mb-0"><button class="btn btn-link" data-toggle="collapse" data-target="#collapseOne" aria-expanded="true" aria-controls="collapseOne">Business Analyst</button></h5>
+          </div>
+          <div id="collapseOne" class="collapse show" aria-labelledby="headingOne" data-parent="#accordion">
+            <div class="card-body">
+              <p><strong>Relevant Exp: 0 - 1 Years</strong></p>
+              <strong>Skills Required:</strong>
+              <ul class="list_skills">
+                <li>Strong analytical and problem-solving abilities</li>
+                <li>Proficiency in preparing business documentation and presentations</li>
+                <li>Knowledge of client relationship management</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-header" id="headingFour">
+            <h5 class="mb-0"><button class="btn btn-link collapsed" data-toggle="collapse" data-target="#collapseFour" aria-expanded="false" aria-controls="collapseFour">JAVA Developer</button></h5>
+          </div>
+          <div id="collapseFour" class="collapse" aria-labelledby="headingFour" data-parent="#accordion">
+            <div class="card-body">
+              <p><strong>Relevant Exp: 4 - 5 Years</strong></p>
+              <strong>Skills Required:</strong>
+              <ul class="list_skills">
+                <li>Proficiency in Java programming language</li>
+                <li>Experience with Java frameworks (e.g., Spring, Hibernate)</li>
+                <li>Knowledge of RESTful and SOAP web services</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-header" id="headingFive">
+            <h5 class="mb-0"><button class="btn btn-link collapsed" data-toggle="collapse" data-target="#collapseFive" aria-expanded="false" aria-controls="collapseFive">Sales &amp; Marketing Executive</button></h5>
+          </div>
+          <div id="collapseFive" class="collapse" aria-labelledby="headingFive" data-parent="#accordion">
+            <div class="card-body">
+              <p><strong>Relevant Exp: 0 - 1 Years</strong></p>
+              <strong>Skills Required:</strong>
+              <ul class="list_skills">
+                <li>Strong communication and interpersonal skills</li>
+                <li>Basic understanding of market research</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-header" id="headingSix">
+            <h5 class="mb-0"><button class="btn btn-link collapsed" data-toggle="collapse" data-target="#collapseSix" aria-expanded="false" aria-controls="collapseSix">Unity game Developer</button></h5>
+          </div>
+          <div id="collapseSix" class="collapse" aria-labelledby="headingSix" data-parent="#accordion">
+            <div class="card-body">
+              <p><strong>Relevant Exp: 2+ Year</strong></p>
+              <strong>Skills Required:</strong>
+              <ul class="list_skills">
+                <li>Experience with Unity 3D Game Engine</li>
+                <li>Experience with game physics and particle systems</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="faq-form-wrapper">
+    <h4>Fill The Following Form</h4>
+    <ul class="nav nav-tabs">
+      <li class="active"><a data-toggle="tab" href="#fortab">For Job</a></li>
+      <li><a data-toggle="tab" href="#forintern">For Internship</a></li>
+    </ul>
+    <div class="tab-content">
+      <div id="fortab" class="tab-pane in active">
+        <form class="form" id="careerform" method="post" autocomplete="off">
+          <input type="text" id="name" name="name" placeholder="Your Name*">
+          <input type="email" id="email" name="email" placeholder="Your Email*">
+          <input type="tel" id="phone" name="phone" placeholder="Your mobile*">
+          <select id="interest" name="interest">
+            <option value="0" selected>Job Title</option>
+            <option value="PHP Developer">PHP Developer</option>
+            <option value="Business Analyst (BA)">Business Analyst (BA)</option>
+            <option value="Python Developer">Python Developer</option>
+          </select>
+          <input type="number" name="expected_ctc" placeholder="Expected CTC*">
+          <input type="file" id="chooseFile" name="chooseFile">
+          <button type="button" id="careersubmit" class="btn-danger">SUBMIT DETAILS</button>
+        </form>
+      </div>
+      <div id="forintern" class="tab-pane fade">
+        <form class="form" id="careerform2" method="post" autocomplete="off">
+          <input type="text" name="name" placeholder="Your Name*">
+          <input type="email" name="email" placeholder="Your Email*">
+          <input type="text" name="college_name" placeholder="College Name*">
+          <button type="button" id="internsubmit" class="btn-danger">SUBMIT DETAILS</button>
+        </form>
+      </div>
+    </div>
+  </div>
+</section>
+
+<form id="send_email_new_admin" action="connectemailpopup.php" class="enquiryform" method="post">
+  <input type="text" name="enq_name" placeholder="Name">
+  <input type="email" name="enq_email" placeholder="Email">
+  <button type="submit">Send Enquiry</button>
+</form>
+<a href="javascript:void(0)" class="chat-widget-launcher">Chat with us</a>
+<footer><a href="/privacy-policy.html">Privacy Policy</a><a href="/hire-java-developers.html">Hire Java Developers</a></footer>
+</body>
+</html>

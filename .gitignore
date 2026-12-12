@@ -89,3 +89,7 @@ scratch/
 tmp/
 temp/
 *.tmp
+.ruff_cache/
+artifacts/
+*.db-wal
+*.db-shm

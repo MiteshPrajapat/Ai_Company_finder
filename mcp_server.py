@@ -17,12 +17,8 @@ import os
 import sys
 from typing import Optional, List, Dict, Any
 
-# Ensure project root is in sys.path
-PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
-if PROJECT_ROOT not in sys.path:
-    sys.path.insert(0, PROJECT_ROOT)
-
 from fastmcp import FastMCP
+from notifications.mcp_tools import register_tools
 
 from database.database import Database
 from database.models import Company, Job, Contact, JobApplication, Resume
@@ -32,6 +28,7 @@ from database.repositories import (
 )
 from core.normalizer import JobNormalizer
 from core.job_matcher import JobMatcher
+from core.enrichment_manager import EnrichmentManager
 from scrapers.adapters import IndeedAdapter, UnstopAdapter, LinkedInAdapter, GlassdoorAdapter
 from scrapers.careers import CareersScraper
 from scrapers.linkedin_company_enricher import linkedin_enricher
@@ -140,7 +137,7 @@ def search_jobs(
                         cid = comp_repo.upsert(comp)
                         comp.id = cid
 
-                    score = job_matcher.calculate_score(f"{rj.job_title} {rj.description or ''}")
+                    score = job_matcher.calculate_relevance(rj.job_title, rj.description or "")
                     extracted_skills = normalizer.extract_skills(f"{rj.job_title} {rj.description or ''}")
 
                     saved_job = Job(
@@ -164,7 +161,7 @@ def search_jobs(
                         "source": rj.source,
                         "career_url": rj.source_url,
                         "salary": rj.salary or "Competitive",
-                        "work_mode": rj.work_mode or "Not specified",
+                        "work_mode": rj.remote_type or "Not specified",
                         "skills": extracted_skills,
                         "relevance_score": score,
                         "description_preview": (rj.description[:200] + "...") if rj.description else ""
@@ -238,7 +235,7 @@ def score_resume_match(
     candidate_linkedin = cfg.user_linkedin or ""
 
     if resume_id:
-        db_res = resumes_repo.get_by_id(resume_id)
+        db_res = resumes_repo.get_resume(resume_id)
         if db_res:
             resolved_resume_text = db_res.extracted_text or ""
     elif not resolved_resume_text:
@@ -340,7 +337,9 @@ def auto_type_and_send_email(
     resume_id: Optional[int] = None,
     resume_path: Optional[str] = None,
     auto_send: bool = False,
-    provider: str = "gmail"
+    provider: str = "gmail",
+    company_id: Optional[int] = None,
+    job_id: Optional[int] = None
 ) -> Dict[str, Any]:
     """
     Automates sending or typing cold outreach email to HR/Recruiter via visible Chrome or webmail compose link.
@@ -366,7 +365,7 @@ def auto_type_and_send_email(
     # Resolve resume path
     final_resume_path = resume_path
     if not final_resume_path and resume_id:
-        r = resumes_repo.get_by_id(resume_id)
+        r = resumes_repo.get_resume(resume_id)
         if r and r.file_path and os.path.exists(r.file_path):
             final_resume_path = os.path.abspath(r.file_path)
 
@@ -722,6 +721,161 @@ def list_saved_applications(limit: int = 20) -> List[Dict[str, Any]]:
 # =============================================================================
 # Main Entry Point
 # =============================================================================
+@mcp.tool()
+def search_company_jobs_smart(company_id: int, profession: str) -> Dict[str, Any]:
+    """Run the shared career enrichment flow for a saved company and return persisted jobs."""
+    db = get_db()
+    companies = CompaniesRepository(db)
+    company = companies.get_by_id(company_id)
+    if not company or not company.website_url:
+        return {"success": False, "error": "Saved company with a website is required"}
+    manager = EnrichmentManager(
+        companies_repo=companies,
+        jobs_repo=JobsRepository(db),
+        contacts_repo=ContactsRepository(db),
+    )
+    updated = manager.enrich_company(
+        company=company,
+        job_matcher=JobMatcher(profession=profession),
+        enrich_career_portals=True,
+        enrich_linkedin_website=False,
+    )
+    jobs = JobsRepository(db).get_by_company(updated.id)
+    return {
+        "success": True,
+        "career_url": updated.career_url,
+        "career_status": updated.career_status,
+        "discovery_outcome": getattr(updated, "discovery_outcome", None),
+        "vacancies_discovered": getattr(updated, "jobs_discovered", None),
+        "explanation": ((getattr(manager, "last_report", None) or {}).get("diagnostics") or {}).get("explanation", ""),
+        "jobs": [{"id": job.id, "title": job.title, "url": job.job_url,
+                  "relevance_score": job.relevance_score} for job in jobs],
+    }
+
+
+
+# =============================================================================
+# Agentic discovery tools (thin wrappers over core.search_service)
+# =============================================================================
+def _discovery_service():
+    from core.search_service import DiscoveryService
+    return DiscoveryService(db_factory=get_db)
+
+
+@mcp.tool()
+def intelligent_job_search(query: str, company_ids: Optional[List[int]] = None, mode: str = "smart",
+                           max_companies: int = 5, wait: bool = False) -> Dict[str, Any]:
+    """Natural-language job search across saved companies' career portals.
+
+    The query is parsed into a validated intent (professions, locations, stipend/salary,
+    experience, employment type). mode: fast | smart | deep. With wait=False the search
+    runs in the background; poll get_search_status(search_id) and stop with cancel_search.
+    """
+    return _discovery_service().run(query, company_ids=company_ids, mode=mode,
+                                    max_companies=max(1, min(int(max_companies), 25)), background=not wait)
+
+
+@mcp.tool()
+def search_company_jobs(company_id: int, profession: str, mode: str = "smart",
+                        query: Optional[str] = None) -> Dict[str, Any]:
+    """Search one saved company's career portal (feed, page parsing, adaptive navigation)."""
+    return _discovery_service().run(query or "", company_ids=[company_id], mode=mode,
+                                    profession=profession, background=False)
+
+
+@mcp.tool()
+def discover_company_career_portal(company_name: str, website_url: Optional[str] = None) -> Dict[str, Any]:
+    """Find a company's career portal and recognise its recruitment platform without saving anything."""
+    from scrapers.ats_feeds import FEED_PLATFORMS, detect_platform
+    scraper = CareersScraper()
+    base = website_url or f"https://www.{company_name.lower().replace(' ', '')}.com"
+    career_url, source = scraper.discover_career_url(base_url=base, company_name=company_name)
+    platform, token = detect_platform(career_url)
+    return {"company_name": company_name, "career_url": career_url, "discovery_method": source,
+            "platform": platform, "board_token": token, "official_feed": platform in FEED_PLATFORMS and bool(token)}
+
+
+@mcp.tool()
+def get_search_status(search_id: str) -> Dict[str, Any]:
+    """Status, progress events, statistics and jobs of an intelligent_job_search run."""
+    from core.search_service import DiscoveryService
+    status = DiscoveryService.status(search_id)
+    return status or {"error": "Unknown search_id"}
+
+
+@mcp.tool()
+def cancel_search(search_id: str) -> Dict[str, Any]:
+    """Request cooperative cancellation of a running search; found jobs are kept."""
+    from core.search_service import DiscoveryService
+    return {"search_id": search_id, "cancel_requested": DiscoveryService.cancel(search_id)}
+
+
+@mcp.tool()
+def get_portal_compatibility(limit: int = 20) -> Dict[str, Any]:
+    """Measured outcomes per recruitment platform from previous searches on this machine."""
+    from core.ai.portal_memory import PortalMemory
+    memory = PortalMemory(get_db())
+    limit = max(1, min(int(limit), 100))
+    runs = [{key: value for key, value in run.items() if key != "diagnostics"}
+            for run in memory.recent_compatibility(limit)]
+    return {"by_platform": memory.compatibility_report(limit), "recent_runs": runs}
+
+
+@mcp.tool()
+def get_company_discovery_diagnostics(company_id: int) -> Dict[str, Any]:
+    """Why the last career search of a saved company returned what it did.
+
+    Separates vacancies discovered on the portal from vacancies that matched the search:
+    retrieval levels used, tabs/accordions explored, extraction counts per method,
+    rejection reasons per stage, the final outcome and a plain-language explanation.
+    """
+    from core.ai.portal_memory import PortalMemory
+    db = get_db()
+    company = CompaniesRepository(db).get_by_id(company_id)
+    if not company:
+        return {"error": "Company not found"}
+    latest = PortalMemory(db).latest_diagnostics(company.company_key)
+    return {"company_id": company.id, "company": company.name, "career_url": company.career_url,
+            "discovery_outcome": company.discovery_outcome, "vacancies_discovered": company.jobs_discovered,
+            "matching_jobs_saved": company.job_count, "last_run": latest}
+
+
+@mcp.tool()
+def get_ai_usage_statistics(search_id: Optional[str] = None) -> Dict[str, Any]:
+    """AI calls, tokens (provider-reported vs estimated), cache hits and search statistics."""
+    from core.ai.portal_memory import PortalMemory, SearchAIBudget
+    db = get_db()
+    memory = PortalMemory(db)
+    result: Dict[str, Any] = {"response_cache": memory.cache_stats()}
+    if search_id:
+        key = search_id if str(search_id).isdigit() else f"mcp-{search_id}"
+        result["search_statistics"] = memory.get_search_stats(key)
+        if str(search_id).isdigit():
+            cfg = settings.get_config()
+            result["search_ai_usage"] = SearchAIBudget(db, int(search_id), cfg.ai_search_token_budget,
+                                                       cfg.ai_search_call_budget).usage()
+    else:
+        row = db.get_connection().execute("""SELECT COUNT(*) searches, COALESCE(SUM(calls),0) calls,
+            COALESCE(SUM(actual_tokens),0) tokens, COALESCE(SUM(estimated_tokens),0) estimated_tokens,
+            COALESCE(SUM(cache_hits),0) cache_hits FROM search_ai_usage""").fetchone()
+        result["totals"] = dict(row)
+    return result
+
+
+@mcp.tool()
+def get_job_details(job_id: int) -> Dict[str, Any]:
+    """Full stored job record with sources and per-field extraction evidence."""
+    from core.ai.portal_memory import PortalMemory
+    db = get_db()
+    job = JobsRepository(db).get_by_id(job_id)
+    if not job:
+        return {"error": "Job not found"}
+    data = job.to_dict()
+    data["evidence"] = PortalMemory(db).get_evidence(job_id)
+    return data
+
+register_tools(mcp)
+
 if __name__ == "__main__":
     logger.info("=========================================")
     logger.info("   Starting Job Finder AI MCP Server     ")

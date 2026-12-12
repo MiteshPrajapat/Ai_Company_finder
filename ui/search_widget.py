@@ -1,5 +1,5 @@
 """
-Search Requirements form widget with compact grid layout, dynamic custom inputs, limits, and workflow triggers.
+Find your next opportunity form widget with compact grid layout, dynamic custom inputs, limits, and workflow triggers.
 """
 
 from typing import Optional
@@ -56,7 +56,7 @@ class SearchWidget(QWidget):
 
         # Title Row
         title_row = QHBoxLayout()
-        title_label = QLabel("Search Requirements")
+        title_label = QLabel("Find your next opportunity")
         title_label.setObjectName("sectionTitle")
         title_row.addWidget(title_label)
         title_row.addStretch()
@@ -141,21 +141,32 @@ class SearchWidget(QWidget):
 
         opts_layout = QHBoxLayout()
         opts_layout.setSpacing(14)
-        self.enrich_linkedin_check = QCheckBox("🌐 LinkedIn & Web Enrich")
+        self.enrich_linkedin_check = QCheckBox("Company contacts")
         self.enrich_linkedin_check.setToolTip("Extracts LinkedIn About (phone, size, industry) and crawls website for HR/business emails & social profiles.")
         self.enrich_linkedin_check.setChecked(True)
 
-        self.enrich_career_check = QCheckBox("💼 Career Portal Enrich")
+        self.enrich_career_check = QCheckBox("Career portals")
         self.enrich_career_check.setToolTip("Discovers direct career URLs & ATS endpoints, and extracts matching job openings.")
         self.enrich_career_check.setChecked(True)
 
-        self.auto_browser_check = QCheckBox("🖥️ Live Browser")
+        self.auto_browser_check = QCheckBox("Show browser")
         self.auto_browser_check.setToolTip("Displays Chrome visibly on screen during live searches and enrichment.")
         self.auto_browser_check.setChecked(True)
+
+        self.search_mode_combo = QComboBox()
+        self.search_mode_combo.addItem("Fast search", "fast")
+        self.search_mode_combo.addItem("Smart search", "smart")
+        self.search_mode_combo.addItem("Deep AI search", "deep")
+        self.search_mode_combo.setCurrentIndex(1)
+        self.search_mode_combo.setToolTip(
+            "Fast: official ATS feeds and page parsing only.\n"
+            "Smart: adds deterministic navigation with AI fallback when a portal needs it.\n"
+            "Deep AI: more navigation steps, alternative job titles and job detail pages (within budgets).")
 
         opts_layout.addWidget(self.enrich_linkedin_check)
         opts_layout.addWidget(self.enrich_career_check)
         opts_layout.addWidget(self.auto_browser_check)
+        opts_layout.addWidget(self.search_mode_combo)
         opts_layout.addStretch()
         grid.addLayout(opts_layout, 2, 2, 1, 4)
 
@@ -165,44 +176,26 @@ class SearchWidget(QWidget):
         btn_layout = QHBoxLayout()
         btn_layout.setSpacing(8)
 
-        self.search_btn = QPushButton("🔎  START SEARCH")
+        self.search_btn = QPushButton("Find companies")
         self.search_btn.setObjectName("btnPrimary")
         self.search_btn.setMinimumHeight(34)
         self.search_btn.clicked.connect(self._on_search_clicked)
         btn_layout.addWidget(self.search_btn, 3)
 
-        self.enrich_btn = QPushButton("🌐  ENRICH LINKEDIN & UNSTOP")
-        self.enrich_btn.setStyleSheet("""
-            QPushButton {
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0A66C2, stop:0.5 #4F46E5, stop:1 #7C3AED);
-                color: #FFFFFF;
-                font-weight: 700;
-                font-size: 11px;
-                border-radius: 6px;
-                border: 1px solid #818CF8;
-                padding: 0 12px;
-            }
-            QPushButton:hover {
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0284C7, stop:0.5 #6366F1, stop:1 #8B5CF6);
-            }
-            QPushButton:disabled {
-                background: #1E293B;
-                color: #64748B;
-                border: 1px solid #334155;
-            }
-        """)
+        self.enrich_btn = QPushButton("Enrich companies")
+        self.enrich_btn.setObjectName("btnSecondary")
         self.enrich_btn.setToolTip("Enrich with LinkedIn About details, Website contacts, and Unstop opportunities")
         self.enrich_btn.setMinimumHeight(34)
         self.enrich_btn.clicked.connect(self._on_enrich_clicked)
         btn_layout.addWidget(self.enrich_btn, 3)
 
-        self.resume_btn = QPushButton("▶  RESUME")
-        self.resume_btn.setObjectName("btnSuccess")
+        self.resume_btn = QPushButton("Resume")
+        self.resume_btn.setObjectName("btnSecondary")
         self.resume_btn.setMinimumHeight(34)
         self.resume_btn.clicked.connect(self._on_resume_clicked)
         btn_layout.addWidget(self.resume_btn, 1)
 
-        self.stop_btn = QPushButton("⏹  STOP")
+        self.stop_btn = QPushButton("Stop")
         self.stop_btn.setObjectName("btnDanger")
         self.stop_btn.setMinimumHeight(34)
         self.stop_btn.setEnabled(False)
@@ -281,7 +274,8 @@ class SearchWidget(QWidget):
             enrich_enabled=(enrich_career or enrich_linkedin),
             enrich_career_portals=enrich_career,
             enrich_linkedin_website=enrich_linkedin,
-            auto_browser=self.auto_browser_check.isChecked()
+            auto_browser=self.auto_browser_check.isChecked(),
+            search_mode=self.search_mode_combo.currentData() or "smart"
         )
 
     def _on_search_clicked(self):
@@ -303,6 +297,7 @@ class SearchWidget(QWidget):
             self.resume_requested.emit(session)
 
     def set_running_state(self, is_running: bool):
+        self.search_mode_combo.setEnabled(not is_running)
         self.search_btn.setEnabled(not is_running)
         self.enrich_btn.setEnabled(not is_running)
         self.resume_btn.setEnabled(not is_running)

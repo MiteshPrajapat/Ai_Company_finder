@@ -6,13 +6,14 @@ Supports file logging, console logging, and Qt Signal streaming for UI integrati
 import os
 import sys
 import logging
+import re
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Optional
 from PyQt6.QtCore import QObject, pyqtSignal
 
 # Ensure logs directory exists
-LOGS_DIR = Path("logs")
+LOGS_DIR = Path(__file__).resolve().parent.parent / "logs"
 LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
 APP_LOG_PATH = LOGS_DIR / "app.log"
@@ -46,6 +47,26 @@ class QtLogHandler(logging.Handler):
 
 _initialized = False
 
+_SECRET_PATTERNS = [
+    (re.compile(r"sk-or-v\d-[A-Za-z0-9]{16,}|sk-[A-Za-z0-9_-]{20,}"), "[REDACTED_API_KEY]"),
+    (re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{12,}"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)((?:api[_-]?key|password|passwd|secret|token|authorization)[\"']?\s*[:=]\s*[\"']?)[^\s\"',;&]+"),
+     r"\1[REDACTED]"),
+    (re.compile(r"(?i)(https?://)[^/\s:@]+:[^/\s@]+@"), r"\1[REDACTED]@"),
+]
+
+
+def redact(text: str) -> str:
+    """Remove API keys, bearer tokens, passwords and URL credentials from log text."""
+    for pattern, replacement in _SECRET_PATTERNS:
+        text = pattern.sub(replacement, text)
+    return text
+
+
+class RedactingFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        return redact(super().format(record))
+
 
 def setup_logger(log_level: int = logging.INFO) -> logging.Logger:
     """Configures multi-channel application logging."""
@@ -58,7 +79,7 @@ def setup_logger(log_level: int = logging.INFO) -> logging.Logger:
     root_logger.setLevel(logging.DEBUG)
     root_logger.propagate = False
 
-    formatter = logging.Formatter(
+    formatter = RedactingFormatter(
         fmt="%(asctime)s [%(levelname)s] [%(name)s] %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S"
     )
@@ -97,7 +118,7 @@ def setup_logger(log_level: int = logging.INFO) -> logging.Logger:
     # 5. Qt UI Log Handler
     qt_handler = QtLogHandler(qt_log_emitter)
     qt_handler.setLevel(logging.INFO)
-    qt_handler.setFormatter(logging.Formatter("%(message)s"))
+    qt_handler.setFormatter(RedactingFormatter("%(message)s"))
     root_logger.addHandler(qt_handler)
 
     _initialized = True

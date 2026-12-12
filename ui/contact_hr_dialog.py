@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtGui import QFont, QClipboard
 
-from database.models import Job, Company, Resume, JobApplication, AIAnalysisResult
+from database.models import Job, Company, Resume, JobApplication, AIAnalysisResult, Contact
 from database.repositories import ResumesRepository, ApplicationsRepository, ContactsRepository, CompaniesRepository
 from core.ai.openrouter_client import OpenRouterClient
 from core.ai.prompt_builders import PromptBuilder

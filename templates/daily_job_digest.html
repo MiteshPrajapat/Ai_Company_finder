@@ -1,0 +1,24 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;background:#f2f5f9;color:#17243a;font:16px Arial,sans-serif">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td align="center" style="padding:24px 12px">
+<table role="presentation" width="600" style="width:100%;max-width:600px" cellspacing="0" cellpadding="0">
+<tr><td style="background:#112139;padding:30px;border-radius:12px 12px 0 0;color:#fff">
+<div style="color:#5eead4;font-size:12px;letter-spacing:2px">AI JOB FINDER</div>
+<h1 style="font-size:28px;margin:14px 0">Your next opportunity.</h1><div>{{ date }} · {{ jobs|length }} new matches</div></td></tr>
+<tr><td style="background:white;padding:28px"><p>Hello {{ subscriber.name }},</p><p>Here are the new opportunities matching your preferences.</p>
+{% for job in jobs %}<table role="presentation" width="100%" style="border:1px solid #dbe3ec;border-radius:8px;margin:20px 0" cellspacing="0" cellpadding="20"><tr><td>
+<div style="font-size:12px;color:#64748b">{{ job.company_name }}</div>
+<h2 style="font-size:20px;margin:8px 0 12px">{{ job.title }}</h2>
+<p style="line-height:1.7;font-size:14px;color:#475569">
+Location: {{ job.location or 'Not specified' }}<br>Salary / stipend: {{ job.salary or 'Not specified' }}<br>
+Experience: {{ job.experience or 'Not specified' }}<br>Employment: {{ job.employment_type or 'Not specified' }}<br>
+Skills: {{ job.skills or 'Not specified' }}<br>
+{{ 'Published' if job.posted_at else 'Discovered' }}: {{ job.posted_at or job.first_seen_at }}
+{% if job.application_deadline %}<br>Apply by: {{ job.application_deadline }}{% endif %}</p>
+<a href="{{ job.job_url }}" style="display:inline-block;background:#0f766e;color:white;padding:12px 20px;border-radius:6px;text-decoration:none;font-weight:bold">Apply now &rarr;</a>
+</td></tr></table>{% endfor %}
+{% if not jobs %}<p>No eligible new jobs right now. This is a preview; no empty email will be sent.</p>{% endif %}
+<p style="font-size:12px;line-height:1.8;color:#64748b">You received this because you verified your job alerts subscription.<br>
+<a href="{{ links.manage }}" style="color:#0f766e">Manage preferences</a> &nbsp;·&nbsp; <a href="{{ links.unsubscribe }}" style="color:#0f766e">Unsubscribe</a></p>
+</td></tr></table></td></tr></table></body></html>

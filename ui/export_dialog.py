@@ -93,23 +93,13 @@ class ExportDialog(QDialog):
         file_path, _ = QFileDialog.getSaveFileName(self, "Save Export File", f"job_finder_export{ext}", filter_str)
         if not file_path:
             return
+        if not Path(file_path).suffix:
+            file_path += ext
 
         try:
             target_id = self.dataset_group.checkedId()
 
-            if target_id == 1:
-                # Master dataset
-                comps = [c.to_dict() for c in self.companies_repo.get_companies(search_id=self.search_id, limit=2000)]
-                df = pd.DataFrame(comps)
-            elif target_id == 2:
-                comps = [c.to_dict() for c in self.companies_repo.get_companies(search_id=self.search_id, limit=2000)]
-                df = pd.DataFrame(comps)
-            elif target_id == 3:
-                jobs = [j.to_dict() for j in self.jobs_repo.get_all_jobs(limit=5000)]
-                df = pd.DataFrame(jobs)
-            else:
-                contacts = self.contacts_repo.get_all_contacts(limit=5000)
-                df = pd.DataFrame(contacts)
+            df = pd.DataFrame(self._export_records(target_id))
 
             if ext == ".csv":
                 df.to_csv(file_path, index=False, encoding="utf-8-sig")
@@ -122,3 +112,17 @@ class ExportDialog(QDialog):
             self.accept()
         except Exception as e:
             QMessageBox.critical(self, "Export Failed", f"Failed to export file:\n{str(e)}")
+
+    def _export_records(self, target_id):
+        """Export the full selected scope, retaining relationships in master exports."""
+        records = []
+        if target_id in (1, 2):
+            companies = self.companies_repo.get_companies(search_id=self.search_id, limit=-1)
+            records.extend({**c.to_dict(), **({"record_type": "company"} if target_id == 1 else {})} for c in companies)
+        if target_id in (1, 3):
+            jobs = self.jobs_repo.get_all_jobs(search_id=self.search_id, limit=-1)
+            records.extend({**j.to_dict(), **({"record_type": "job"} if target_id == 1 else {})} for j in jobs)
+        if target_id in (1, 4):
+            contacts = self.contacts_repo.get_all_contacts(search_id=self.search_id, limit=-1)
+            records.extend({**c, **({"record_type": "contact"} if target_id == 1 else {})} for c in contacts)
+        return records

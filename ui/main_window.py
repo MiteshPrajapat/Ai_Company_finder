@@ -2,6 +2,8 @@
 Main Window interface uniting sidebar navigation, search workflows, results exploration, and background workers.
 """
 
+from ui.table_utils import set_sort_value
+
 import webbrowser
 from typing import Optional, List, Dict, Any
 from PyQt6.QtWidgets import (
@@ -28,6 +30,7 @@ from ui.history_widget import HistoryWidget
 from ui.export_dialog import ExportDialog
 from ui.settings_widget import SettingsWidget
 from ui.enrichment_widget import EnrichmentWidget
+from ui.notifications_widget import NotificationsWidget
 from ui.styles import DARK_THEME_QSS, get_relevance_badge_style, get_status_badge_style
 from utils.text_utils import clean_location_display, format_employment_type, is_valid_contact_email
 from utils.logger import get_logger
@@ -40,7 +43,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Job Finder AI — Intelligent Company & Job Intelligence")
+        self.setWindowTitle("Job Finder AI")
         self.resize(1366, 768)
         self.setMinimumSize(1100, 680)
 
@@ -75,7 +78,7 @@ class MainWindow(QMainWindow):
 
         # Left Sidebar Container with Brand Title
         sidebar_container = QWidget()
-        sidebar_container.setFixedWidth(220)
+        sidebar_container.setFixedWidth(208)
         sidebar_container.setStyleSheet("background-color: #0B0F19; border-right: 1px solid #1E293B;")
         sc_layout = QVBoxLayout(sidebar_container)
         sc_layout.setContentsMargins(0, 10, 0, 10)
@@ -87,10 +90,13 @@ class MainWindow(QMainWindow):
         b_layout = QVBoxLayout(brand_frame)
         b_layout.setContentsMargins(0, 0, 0, 0)
         b_layout.setSpacing(2)
-        title = QLabel("🚀 JOB FINDER AI")
+        title = QLabel("JOB FINDER")
         title.setObjectName("headerTitle")
         title.setStyleSheet("font-size: 15px; font-weight: 800; color: #38BDF8;")
         b_layout.addWidget(title)
+        tagline = QLabel("Discover. Connect. Grow.")
+        tagline.setObjectName("headerSubtitle")
+        b_layout.addWidget(tagline)
         sc_layout.addWidget(brand_frame)
 
         # Sidebar
@@ -152,6 +158,9 @@ class MainWindow(QMainWindow):
         self.page_settings = SettingsWidget()
         self.pages.addWidget(self.page_settings)
 
+        self.page_notifications = NotificationsWidget()
+        self.pages.addWidget(self.page_notifications)
+
         main_content.addWidget(self.pages, 1)
         root_layout.addLayout(main_content, 1)
 
@@ -164,33 +173,20 @@ class MainWindow(QMainWindow):
 
     def _setup_sidebar_items(self):
         items = [
-            ("🔎  Search & Discover", 0),
-            ("🏢  All Companies", 1),
-            ("💼  Job Openings", 2),
-            ("✉️  Business Contacts", 3),
-            ("🌐  LinkedIn & Web Enrich", 4),
-            ("📋  Applications Tracker", 5),
-            ("📜  Search History", 6),
-            ("⚙️  Settings", 7)
+            ("Search & discover", 0),
+            ("Companies", 1),
+            ("Job openings", 2),
+            ("Business contacts", 3),
+            ("Company enrichment", 4),
+            ("Applications", 5),
+            ("Search history", 6),
+            ("Settings", 7),
+            ("Job notifications", 8)
         ]
         for label, idx in items:
             item = QListWidgetItem(label)
             item.setData(Qt.ItemDataRole.UserRole, idx)
             self.sidebar.addItem(item)
-
-    def _on_nav_changed(self, row: int):
-        if 0 <= row < self.pages.count():
-            self.pages.setCurrentIndex(row)
-            if row == 1:
-                self._refresh_all_companies_page()
-            elif row == 2:
-                self._load_all_jobs_data()
-            elif row == 3:
-                self._load_all_contacts_data()
-            elif row == 5:
-                self.page_applications.reload_applications()
-            elif row == 6:
-                self.page_history.reload_history()
 
     def _on_enrichment_contact_hr(self, data: dict):
         comp = data.get("company")
@@ -440,10 +436,12 @@ class MainWindow(QMainWindow):
             self._refresh_all_jobs_page()
         elif row == 3:
             self._refresh_all_contacts_page()
-        elif row == 4:
-            self.page_applications.reload_applications()
         elif row == 5:
+            self.page_applications.reload_applications()
+        elif row == 6:
             self.page_history.reload_history()
+        elif row == 8:
+            self.page_notifications.refresh()
 
     def _load_initial_data(self):
         companies = self.companies_repo.get_companies(limit=50)
@@ -488,7 +486,7 @@ class MainWindow(QMainWindow):
                 if target_src not in job_sources and (job.source or "").lower() != target_src:
                     continue
 
-            if workmode != "All" and (job.work_mode or "").lower() != workmode.lower():
+            if workmode != "All" and (job.work_mode or job.remote_type or "").lower() != workmode.lower():
                 continue
 
             if job.relevance_score < min_score:
@@ -524,6 +522,7 @@ class MainWindow(QMainWindow):
                 lbl.setStyleSheet("background-color: #0F172A; color: #38BDF8; border: 1px solid #0284C7; font-size: 9px; font-weight: 700; padding: 1px 4px; border-radius: 3px;")
                 src_layout.addWidget(lbl)
             src_layout.addStretch()
+            set_sort_value(self.jobs_table, row, 2, ", ".join(sorted(src_names)))
             self.jobs_table.setCellWidget(row, 2, src_container)
 
             # 3. Location (Cleaned)
@@ -547,6 +546,7 @@ class MainWindow(QMainWindow):
             score_lbl = QLabel(f"{job.relevance_score}%")
             score_lbl.setStyleSheet(get_relevance_badge_style(job.relevance_score))
             score_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            set_sort_value(self.jobs_table, row, 6, job.relevance_score)
             self.jobs_table.setCellWidget(row, 6, score_lbl)
 
             # 7. Action Buttons Container
@@ -557,14 +557,14 @@ class MainWindow(QMainWindow):
 
             btn_contact = QPushButton("✉️ Contact HR")
             btn_contact.setObjectName("btnPrimary")
-            btn_contact.setStyleSheet("background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0284C7, stop:1 #06B6D4); font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 4px;")
+            btn_contact.setStyleSheet("background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0284C7, stop:1 #06B6D4); font-size: 11px; font-weight: 700; min-height: 0; padding: 3px 8px; border-radius: 4px;")
             btn_contact.setFixedHeight(26)
             btn_contact.clicked.connect(lambda checked=False, j=job: self._open_contact_hr_modal(j))
             btn_layout.addWidget(btn_contact)
 
             btn_view = QPushButton("👁️ View")
             btn_view.setObjectName("btnAction")
-            btn_view.setStyleSheet("font-size: 11px; padding: 3px 8px; border-radius: 4px;")
+            btn_view.setStyleSheet("font-size: 11px; min-height: 0; padding: 3px 8px; border-radius: 4px;")
             btn_view.setFixedHeight(26)
             btn_view.clicked.connect(lambda checked=False, j=job: self._open_job_modal(j))
             btn_layout.addWidget(btn_view)
@@ -627,6 +627,7 @@ class MainWindow(QMainWindow):
             type_lbl = QLabel(cat_name)
             type_lbl.setStyleSheet(get_status_badge_style(cat_name))
             type_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            set_sort_value(self.contacts_table, row, 1, cat_name)
             self.contacts_table.setCellWidget(row, 1, type_lbl)
 
             # Company Name
@@ -653,6 +654,8 @@ class MainWindow(QMainWindow):
     # Search Workflow Execution (Page 1)
     # -------------------------------------------------------------
     def _start_search(self, session: SearchSession):
+        if not self._can_start_workflow():
+            return
         logger.info(f"Main window starting search session: {session.city}, {session.profession}")
         self.active_search_session = session
         self.session_badge.setText("●  SEARCHING")
@@ -666,7 +669,17 @@ class MainWindow(QMainWindow):
         self.current_worker.start()
 
     def _resume_enrichment(self, session: SearchSession):
+        if not self._can_start_workflow():
+            return
+        if session.id is None:
+            if not self.active_search_session or not self.active_search_session.id:
+                self.search_widget.set_running_state(False)
+                QMessageBox.information(self, "Select a search", "Run a search or select one from History before resuming.")
+                return
+            session.id = self.active_search_session.id
+        self.active_search_session = session
         logger.info("Main window resuming enrichment workflow.")
+        self.results_widget.load_companies(self.companies_repo.get_companies(search_id=session.id))
         self.session_badge.setText("●  ENRICHING")
         self.session_badge.setStyleSheet("background-color: #0C4A6E; color: #7DD3FC; font-weight: 700; font-size: 11px; padding: 5px 14px; border-radius: 6px; border: 1px solid #0284C7;")
         self.progress_widget.reset_progress()
@@ -676,6 +689,8 @@ class MainWindow(QMainWindow):
         self.current_worker.start()
 
     def _start_enrichment(self, session: SearchSession):
+        if not self._can_start_workflow():
+            return
         logger.info(f"Main window starting unified LinkedIn & Unstop enrichment session: {session.city}, {session.profession}")
         if self.active_search_session and self.active_search_session.id:
             session.id = self.active_search_session.id
@@ -689,6 +704,8 @@ class MainWindow(QMainWindow):
         self.current_worker.start()
 
     def _start_linkedin_enrich(self, session: SearchSession):
+        if not self._can_start_workflow():
+            return
         logger.info(f"Main window starting LinkedIn enrichment session: {session.city}, {session.profession}")
         self.active_search_session = session
         self.session_badge.setText("●  LINKEDIN ENRICH")
@@ -700,6 +717,8 @@ class MainWindow(QMainWindow):
         self.current_worker.start()
 
     def _start_unstop_enrich(self, session: SearchSession):
+        if not self._can_start_workflow():
+            return
         logger.info(f"Main window starting Unstop enrichment session: {session.city}, {session.profession}")
         self.active_search_session = session
         self.session_badge.setText("●  UNSTOP ENRICH")
@@ -718,6 +737,8 @@ class MainWindow(QMainWindow):
             self.current_worker.stop()
 
     def _wire_worker(self, worker: SearchWorkflowWorker):
+        self.search_widget.set_running_state(True)
+        worker.finished.connect(lambda: self.search_widget.set_running_state(False))
         worker.company_found.connect(self._on_company_found)
         worker.company_updated.connect(self._on_company_updated)
         worker.progress_updated.connect(self.progress_widget.update_progress)
@@ -737,16 +758,27 @@ class MainWindow(QMainWindow):
 
     @pyqtSlot(list)
     def _on_workflow_finished(self, results: list):
-        self.search_widget.set_running_state(False)
+        if self.current_worker and self.current_worker._is_stopped:
+            self.session_badge.setText("STOPPED")
+            self.session_badge.setStyleSheet("color: #FDE68A; background: #78350F; padding: 5px 14px;")
+            self.status_bar.showMessage("Workflow stopped. Saved results are available to resume.")
+            if self.active_search_session and self.active_search_session.id:
+                self.searches_repo.update_status(self.active_search_session.id, "STOPPED")
+            self.page_history.reload_history()
+            return
         self.session_badge.setText("●  COMPLETED")
         self.session_badge.setStyleSheet("background-color: #064E3B; color: #34D399; font-weight: 700; font-size: 11px; padding: 5px 14px; border-radius: 6px; border: 1px solid #059669;")
         self.status_bar.showMessage(f"Workflow complete. Processed {len(results)} companies.")
         self.progress_widget.update_progress(100, 100, "Workflow Completed")
+        if self.active_search_session and self.active_search_session.id:
+            self.searches_repo.update_status(self.active_search_session.id, "COMPLETED")
         self.page_history.reload_history()
 
     @pyqtSlot(str)
     def _on_worker_error(self, err_msg: str):
-        self.search_widget.set_running_state(False)
+        if self.active_search_session and self.active_search_session.id:
+            self.searches_repo.update_status(self.active_search_session.id, "FAILED")
+        self.page_history.reload_history()
         self.session_badge.setText("●  ERROR")
         self.session_badge.setStyleSheet("background-color: #7F1D1D; color: #FCA5A5; font-weight: 700; font-size: 11px; padding: 5px 14px; border-radius: 6px; border: 1px solid #DC2626;")
         self.status_bar.showMessage(f"Error during workflow: {err_msg}")
@@ -756,12 +788,18 @@ class MainWindow(QMainWindow):
     # History Integration
     # -------------------------------------------------------------
     def _load_search_from_history(self, search_id: int):
+        if self.current_worker and self.current_worker.isRunning():
+            self.status_bar.showMessage("Stop the current workflow before loading another search.")
+            return
+        self.active_search_session = self.searches_repo.get_by_id(search_id)
         companies = self.companies_repo.get_companies(search_id=search_id)
         self.results_widget.load_companies(companies)
         self.sidebar.setCurrentRow(0)
         self.status_bar.showMessage(f"Loaded {len(companies)} companies from Search #{search_id}.")
 
     def _resume_search_from_history(self, search_id: int):
+        if not self._can_start_workflow():
+            return
         session = self.searches_repo.get_by_id(search_id)
         if not session:
             QMessageBox.warning(self, "Error", "Search session not found.")
@@ -801,6 +839,20 @@ class MainWindow(QMainWindow):
         self.page_applications.reload_applications()
 
     def _open_export_dialog(self):
-        active_id = self.active_search_session.id if self.active_search_session else None
+        active_id = self.active_search_session.id if self.pages.currentIndex() == 0 and self.active_search_session else None
         dialog = ExportDialog(search_id=active_id, parent=self)
         dialog.exec()
+
+    def closeEvent(self, event):
+        tasks = [self.current_worker, self.page_notifications.task, self.page_enrichment.current_worker]
+        if any(task and task.isRunning() for task in tasks):
+            QMessageBox.information(self, "Work in progress", "Wait for the current action to finish, or stop the active search before closing.")
+            event.ignore()
+            return
+        event.accept()
+
+    def _can_start_workflow(self):
+        if self.current_worker and self.current_worker.isRunning():
+            self.status_bar.showMessage("Wait for the current workflow to finish before starting another.")
+            return False
+        return True

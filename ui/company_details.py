@@ -7,7 +7,7 @@ from typing import Optional
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel,
     QPushButton, QFrame, QTabWidget, QTableWidget, QTableWidgetItem,
-    QHeaderView, QWidget, QAbstractItemView
+    QHeaderView, QWidget, QAbstractItemView, QMessageBox
 )
 from PyQt6.QtCore import Qt
 from database.models import Company, Job, Contact
